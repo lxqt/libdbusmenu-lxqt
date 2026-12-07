@@ -43,6 +43,8 @@ private Q_SLOTS:
     void testIconData();
     void testInvisibleItem();
     void testDisabledItem();
+    void testVisibleMenuKeepsSizeOnLayoutUpdate();
+    void testVisibleSubmenuStaysOpenOnLayoutUpdate();
 
     void initTestCase();
 };

@@ -344,3 +344,125 @@ void DBusMenuImporterTest::testDisabledItem()
     QVERIFY(outputAction->isEnabled());
 }
 
+// Counts the resize events of a watched widget.
+class ResizeWatcher : public QObject
+{
+public:
+    int count = 0;
+
+protected:
+    bool eventFilter(QObject * /*obj*/, QEvent *event) override
+    {
+        if (event->type() == QEvent::Resize) {
+            ++count;
+        }
+        return false;
+    }
+};
+
+void DBusMenuImporterTest::testVisibleMenuKeepsSizeOnLayoutUpdate()
+{
+    QMenu inputMenu;
+    inputMenu.addAction("a1"_L1);
+    inputMenu.addAction("a2"_L1);
+    DBusMenuExporter exporter(TEST_OBJECT_PATH, &inputMenu);
+
+    DBusMenuImporter importer(TEST_SERVICE, TEST_OBJECT_PATH);
+    QTest::qWait(500);
+
+    QMenu *outputMenu = importer.menu();
+    QCOMPARE(outputMenu->actions().count(), 2);
+    // Like some LXQt themes: an empty menu is 0x0 with any style.
+    outputMenu->setStyleSheet("QMenu { margin: 0px; padding: 0px; border: none; }"_L1);
+    outputMenu->popup(QPoint(0, 0));
+    QTRY_VERIFY(outputMenu->isVisible());
+    ResizeWatcher watcher;
+    outputMenu->installEventFilter(&watcher);
+
+    // Rebuild the whole menu with new ids, like nm-applet after each Wi-Fi scan.
+    inputMenu.clear();
+    inputMenu.addAction("b1"_L1);
+    inputMenu.addAction("b2"_L1);
+    QTest::qWait(2500); // see "LAYOUT_UPDATE_TIMEOUT" in the c-tor of "DBusMenuImporter"
+
+    QCOMPARE(outputMenu->actions().first()->text(), "b1"_L1);
+    QVERIFY(outputMenu->isVisible());
+    QCOMPARE(watcher.count, 0); // the same number of items: no resize at all
+
+    // A new item: only one resize, to the new size.
+    inputMenu.addAction("b3"_L1);
+    QTest::qWait(2500);
+
+    QCOMPARE(outputMenu->actions().count(), 3);
+    QVERIFY(outputMenu->isVisible());
+    QCOMPARE(watcher.count, 1);
+    QCOMPARE(outputMenu->size(), outputMenu->sizeHint());
+    outputMenu->removeEventFilter(&watcher);
+    outputMenu->hide();
+}
+
+// Counts the hide and show events of a watched widget.
+class VisibilityWatcher : public QObject
+{
+public:
+    int count = 0;
+
+protected:
+    bool eventFilter(QObject * /*obj*/, QEvent *event) override
+    {
+        if (event->type() == QEvent::Hide || event->type() == QEvent::Show) {
+            ++count;
+        }
+        return false;
+    }
+};
+
+void DBusMenuImporterTest::testVisibleSubmenuStaysOpenOnLayoutUpdate()
+{
+    QMenu inputMenu;
+    QMenu inputSubMenu;
+    inputSubMenu.addAction("s1"_L1);
+    inputMenu.addAction("a1"_L1);
+    inputMenu.addAction("Networks"_L1)->setMenu(&inputSubMenu);
+    DBusMenuExporter exporter(TEST_OBJECT_PATH, &inputMenu);
+
+    DBusMenuImporter importer(TEST_SERVICE, TEST_OBJECT_PATH);
+    QTest::qWait(500);
+
+    QMenu *outputMenu = importer.menu();
+    QCOMPARE(outputMenu->actions().count(), 2);
+    outputMenu->popup(QPoint(0, 0));
+    QTRY_VERIFY(outputMenu->isVisible());
+    outputMenu->setActiveAction(outputMenu->actions().at(1)); // opens the submenu
+    QPointer<QMenu> outputSubMenu = outputMenu->actions().at(1)->menu();
+    QVERIFY(outputSubMenu);
+    QTRY_VERIFY(outputSubMenu->isVisible());
+    QTRY_COMPARE(outputSubMenu->actions().count(), 1);
+    VisibilityWatcher watcher;
+    outputSubMenu->installEventFilter(&watcher);
+
+    // Rebuild the whole menu with new ids, like nm-applet after each Wi-Fi scan.
+    QMenu newInputSubMenu;
+    newInputSubMenu.addAction("s1"_L1);
+    QAction *newS2 = newInputSubMenu.addAction("s2"_L1);
+    QSignalSpy s2Spy(newS2, &QAction::triggered);
+    inputMenu.clear();
+    inputMenu.addAction("a1"_L1);
+    inputMenu.addAction("Networks"_L1)->setMenu(&newInputSubMenu);
+    QTest::qWait(2500); // see "LAYOUT_UPDATE_TIMEOUT" in the c-tor of "DBusMenuImporter"
+
+    // The visible submenu is kept open and gets the new items.
+    QCOMPARE(outputMenu->actions().at(1)->menu(), outputSubMenu.data());
+    QVERIFY(outputSubMenu->isVisible());
+    QCOMPARE(watcher.count, 0);
+    QTRY_COMPARE(outputSubMenu->actions().count(), 2);
+    outputSubMenu->actions().at(1)->trigger();
+    QTRY_COMPARE_WITH_TIMEOUT(s2Spy.count(), 1, 1000);
+
+    // Replaced submenus are not left behind.
+    waitForDeferredDeletes();
+    QCOMPARE(outputMenu->findChildren<QMenu*>(Qt::FindDirectChildrenOnly).count(), 1);
+
+    outputSubMenu->removeEventFilter(&watcher);
+    outputMenu->hide();
+}
