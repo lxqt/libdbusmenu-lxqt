@@ -401,23 +401,7 @@ void DBusMenuImporterTest::testVisibleMenuKeepsSizeOnLayoutUpdate()
     outputMenu->hide();
 }
 
-// Counts the hide and show events of a watched widget.
-class VisibilityWatcher : public QObject
-{
-public:
-    int count = 0;
-
-protected:
-    bool eventFilter(QObject * /*obj*/, QEvent *event) override
-    {
-        if (event->type() == QEvent::Hide || event->type() == QEvent::Show) {
-            ++count;
-        }
-        return false;
-    }
-};
-
-void DBusMenuImporterTest::testVisibleSubmenuStaysOpenOnLayoutUpdate()
+void DBusMenuImporterTest::testSubmenuUnderMouseOnLayoutUpdate()
 {
     QMenu inputMenu;
     QMenu inputSubMenu;
@@ -430,39 +414,92 @@ void DBusMenuImporterTest::testVisibleSubmenuStaysOpenOnLayoutUpdate()
     QTest::qWait(500);
 
     QMenu *outputMenu = importer.menu();
-    QCOMPARE(outputMenu->actions().count(), 2);
-    outputMenu->popup(QPoint(0, 0));
+    outputMenu->popup(QPoint(50, 50));
     QTRY_VERIFY(outputMenu->isVisible());
-    outputMenu->setActiveAction(outputMenu->actions().at(1)); // opens the submenu
-    QPointer<QMenu> outputSubMenu = outputMenu->actions().at(1)->menu();
-    QVERIFY(outputSubMenu);
-    QTRY_VERIFY(outputSubMenu->isVisible());
-    QTRY_COMPARE(outputSubMenu->actions().count(), 1);
-    VisibilityWatcher watcher;
-    outputSubMenu->installEventFilter(&watcher);
+
+    // Open the submenu with the mouse, which starts the timers of QMenu.
+    const QPoint pos = outputMenu->actionGeometry(outputMenu->actions().at(1)).center();
+    QTest::mouseMove(outputMenu, pos - QPoint(3, 0));
+    QTest::mouseMove(outputMenu, pos);
+    QTRY_VERIFY(outputMenu->actions().at(1)->menu()->isVisible());
 
     // Rebuild the whole menu with new ids, like nm-applet after each Wi-Fi scan.
     QMenu newInputSubMenu;
     newInputSubMenu.addAction("s1"_L1);
-    QAction *newS2 = newInputSubMenu.addAction("s2"_L1);
-    QSignalSpy s2Spy(newS2, &QAction::triggered);
+    QPointer<QAction> oldAction = outputMenu->actions().at(1);
     inputMenu.clear();
     inputMenu.addAction("a1"_L1);
     inputMenu.addAction("Networks"_L1)->setMenu(&newInputSubMenu);
-    QTest::qWait(2500); // see "LAYOUT_UPDATE_TIMEOUT" in the c-tor of "DBusMenuImporter"
 
-    // The visible submenu is kept open and gets the new items.
-    QCOMPARE(outputMenu->actions().at(1)->menu(), outputSubMenu.data());
-    QVERIFY(outputSubMenu->isVisible());
-    QCOMPARE(watcher.count, 0);
-    QTRY_COMPARE(outputSubMenu->actions().count(), 2);
-    outputSubMenu->actions().at(1)->trigger();
-    QTRY_COMPARE_WITH_TIMEOUT(s2Spy.count(), 1, 1000);
+    // Move the mouse over the item until it is replaced, then let the timers of
+    // QMenu run: they should not use the old item or close the submenu.
+    for (int i = 0; i < 400 && oldAction; ++i) {
+        QTest::mouseMove(outputMenu, pos + QPoint(i % 2, 0));
+        QTest::qWait(10);
+    }
+    QVERIFY(!oldAction);
+    QTest::qWait(1500);
 
-    // Replaced submenus are not left behind.
+    QVERIFY(outputMenu->isVisible());
+    QVERIFY(outputMenu->actions().at(1)->menu()->isVisible());
+
+    // The old submenu is not left behind.
     waitForDeferredDeletes();
     QCOMPARE(outputMenu->findChildren<QMenu*>(Qt::FindDirectChildrenOnly).count(), 1);
+    outputMenu->hide();
+}
 
-    outputSubMenu->removeEventFilter(&watcher);
+void DBusMenuImporterTest::testVisibleMenuSizeAfterLayoutUpdate_data()
+{
+    QTest::addColumn<QStringList>("before");
+    QTest::addColumn<QStringList>("after");
+
+    QTest::newRow("shorter labels") << QStringList{"a label that is much longer than the new one"_L1, "a2"_L1}
+                                    << QStringList{"b1"_L1, "b2"_L1};
+
+    // More items than the screen can show: some styles use several columns.
+    QStringList before;
+    QStringList after;
+    for (int i = 0; i < 80; ++i) {
+        before << u"a%1"_s.arg(i);
+        after << u"b%1"_s.arg(i);
+    }
+    QTest::newRow("many items") << before << after;
+}
+
+void DBusMenuImporterTest::testVisibleMenuSizeAfterLayoutUpdate()
+{
+    QFETCH(QStringList, before);
+    QFETCH(QStringList, after);
+
+    QMenu inputMenu;
+    for (const QString &text : std::as_const(before)) {
+        inputMenu.addAction(text);
+    }
+    DBusMenuExporter exporter(TEST_OBJECT_PATH, &inputMenu);
+
+    DBusMenuImporter importer(TEST_SERVICE, TEST_OBJECT_PATH);
+    QTest::qWait(500);
+
+    QMenu *outputMenu = importer.menu();
+    outputMenu->popup(QPoint(0, 0));
+    QTRY_VERIFY(outputMenu->isVisible());
+
+    inputMenu.clear();
+    for (const QString &text : std::as_const(after)) {
+        inputMenu.addAction(text);
+    }
+    QTest::qWait(2500); // see "LAYOUT_UPDATE_TIMEOUT" in the c-tor of "DBusMenuImporter"
+
+    QCOMPARE(outputMenu->actions().first()->text(), after.first());
+    QVERIFY(outputMenu->isVisible());
+
+    // The size should be that of a new menu with the same items. The size hint
+    // of "outputMenu" is not enough because it may be based on cached values.
+    QMenu newMenu;
+    for (const QString &text : std::as_const(after)) {
+        newMenu.addAction(text);
+    }
+    QCOMPARE(outputMenu->size(), newMenu.sizeHint());
     outputMenu->hide();
 }

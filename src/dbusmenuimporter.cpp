@@ -96,6 +96,10 @@ bool Menu::event(QEvent *e) {
     return QMenu::event(e);
 }
 
+QSize Menu::sizeHint() const {
+    return keepSize ? size() : QMenu::sizeHint();
+}
+
 class DBusMenuImporterPrivate
 {
 public:
@@ -155,10 +159,8 @@ public:
      * Note: we remove properties we handle from the map (using QMap::take()
      * instead of QMap::value()) to avoid warnings about these properties in
      * updateAction()
-     *
-     * If the item has a submenu, "subMenu" is used for it, if not null.
      */
-    QAction *createAction(int id, const QVariantMap &_map, QWidget *parent, QMenu *subMenu = nullptr)
+    QAction *createAction(int id, const QVariantMap &_map, QWidget *parent)
     {
         QVariantMap map = _map;
         QAction *action = new QAction(parent);
@@ -170,7 +172,7 @@ public:
         }
 
         if (map.take("children-display"_L1).toString() == "submenu"_L1) {
-            QMenu *menu = subMenu ? subMenu : createMenu(parent);
+            QMenu *menu = createMenu(parent);
             action->setMenu(menu);
         }
 
@@ -547,38 +549,31 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher)
     // each added or removed action, so "clear()" would shrink it, down to 0x0
     // with some styles. That hides its window: on X11 the popup loses its grab
     // and Qt closes it; elsewhere it blinks and may lose its active action.
-    // "setUpdatesEnabled(false)" does not prevent that. So, the menu keeps its
-    // size until it is filled again.
+    // "setUpdatesEnabled(false)" does not prevent that. Since QMenu is resized to
+    // its size hint, "Menu" returns its current size until it is filled again.
+    // NOTE: "setFixedSize()" should not be used for this because QMenu includes
+    // the minimum width in the cached geometry of its items.
     const bool isVisible = menu->isVisible();
-    const QSize minSize = menu->minimumSize();
-    const QSize maxSize = menu->maximumSize();
-    if (isVisible) {
-        menu->setFixedSize(menu->size());
+    if (m) {
+        m->keepSize = isVisible;
     }
 
     // A submenu is a child of this menu, not of its action, so "clear()" does
-    // not delete it. A visible one is given to the new item at its place: if it
-    // were replaced, Qt would hide it and show the new one, which blinks. The
-    // others are deleted.
+    // not delete it. The old submenus are deleted after the menu is filled again.
+    // NOTE: A visible submenu should not be kept for a new item because QMenu
+    // also remembers the old item, which is deleted here, and may crash.
     QList<QPointer<QMenu>> oldSubMenus;
     const auto oldActions = menu->actions();
     for (QAction *act : oldActions) {
-        oldSubMenus << act->menu();
+        if (act->menu()) {
+            oldSubMenus << act->menu();
+        }
     }
-    QList<int> keptSubMenuIds;
 
     menu->clear();
 
     for (const DBusMenuLayoutItem &dbusMenuItem : std::as_const(rootItem.children)) {
-        QMenu *oldSubMenu = index < oldSubMenus.size() ? oldSubMenus.at(index).data() : nullptr;
-        if (oldSubMenu && !oldSubMenu->isVisible()) {
-            oldSubMenu = nullptr;
-        }
-        QAction *action = d->createAction(dbusMenuItem.id, dbusMenuItem.properties, menu, oldSubMenu);
-        if (oldSubMenu && action->menu() == oldSubMenu) {
-            oldSubMenus[index] = nullptr;
-            keptSubMenuIds << dbusMenuItem.id; // its items have old ids
-        }
+        QAction *action = d->createAction(dbusMenuItem.id, dbusMenuItem.properties, menu);
         DBusMenuImporterPrivate::ActionForId::Iterator it = d->m_actionForId.find(dbusMenuItem.id);
         if (it == d->m_actionForId.end()) {
             d->m_actionForId.insert(dbusMenuItem.id, action);
@@ -603,8 +598,7 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher)
         ++index;
 
         // NOTE: The new submenus will be refreshed in "slotMenuAboutToShow" on showing.
-        // So, a recursive call "d->refresh(dbusMenuItem.id)" is only needed for
-        // the kept submenus (see below).
+        // So, a recursive call "d->refresh(dbusMenuItem.id)" is not needed here.
     }
 
     for (const QPointer<QMenu> &subMenu : std::as_const(oldSubMenus)) {
@@ -614,9 +608,10 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher)
         }
     }
 
+    if (m) {
+        m->keepSize = false;
+    }
     if (isVisible) {
-        menu->setMinimumSize(minSize);
-        menu->setMaximumSize(maxSize);
         menu->resize(menu->sizeHint()); // nothing happens if the size has not changed
     }
 
@@ -643,10 +638,6 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher)
     d->m_refreshing = false;
     if (d->m_pendingLayoutUpdateTimer) {
         d->m_pendingLayoutUpdateTimer->start();
-    }
-
-    for (int id : std::as_const(keptSubMenuIds)) {
-        d->refresh(id);
     }
 
     #ifdef BENCHMARK
