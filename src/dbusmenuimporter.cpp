@@ -699,7 +699,9 @@ void DBusMenuImporter::slotAboutToShowDBusCallFinished(QDBusPendingCallWatcher *
     DMRETURN_IF_FAIL(menu);
 
     if (needRefresh || menu->actions().isEmpty()) {
-        d->m_idsRefreshedByAboutToShow << id;
+        if (needRefresh) {
+            d->m_idsRefreshedByAboutToShow << id;
+        }
         QDBusPendingCallWatcher *watcher2 = d->refresh(id);
         if (!d->waitForWatcher(watcher2, REFRESH_TIMEOUT)) {
             DMWARNING << "Application did not refresh before timeout";
