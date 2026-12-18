@@ -28,9 +28,22 @@ target_link_libraries(dbusmenu-lxqt
     Qt::Widgets
 )
 
+set(INTREE_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/InTreeBuild/include")
+
+file(GLOB SRC_HEADERS  ${CMAKE_CURRENT_SOURCE_DIR}/*.h)
+file(GLOB GEN_HEADERS  ${CMAKE_CURRENT_BINARY_DIR}/*.h)
+
+file(COPY ${SRC_HEADERS} ${GEN_HEADERS}
+     DESTINATION "${INTREE_INCLUDE_DIR}/dbusmenu-lxqt"
+)
+
 # Make sure linking to the target adds dbusmenu-lxqt install directory
 target_include_directories(dbusmenu-lxqt
-    INTERFACE "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/dbusmenu-lxqt>")
+    INTERFACE
+        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/dbusmenu-lxqt>"
+        "$<BUILD_INTERFACE:${INTREE_INCLUDE_DIR}>"
+        "$<BUILD_INTERFACE:${INTREE_INCLUDE_DIR}/dbusmenu-lxqt>"
+)
 
 install(TARGETS dbusmenu-lxqt
     EXPORT dbusmenu-lxqt-targets
