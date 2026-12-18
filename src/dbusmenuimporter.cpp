@@ -96,6 +96,10 @@ bool Menu::event(QEvent *e) {
     return QMenu::event(e);
 }
 
+QSize Menu::sizeHint() const {
+    return keepSize ? size() : QMenu::sizeHint();
+}
+
 class DBusMenuImporterPrivate
 {
 public:
@@ -541,6 +545,31 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher)
     QAction *activeAction = nullptr;
     int index = 0;
 
+    // WORKAROUND for a problem in Qt's menu code: a visible menu is resized on
+    // each added or removed action, so "clear()" would shrink it, down to 0x0
+    // with some styles. That hides its window: on X11 the popup loses its grab
+    // and Qt closes it; elsewhere it blinks and may lose its active action.
+    // "setUpdatesEnabled(false)" does not prevent that. Since QMenu is resized to
+    // its size hint, "Menu" returns its current size until it is filled again.
+    // NOTE: "setFixedSize()" should not be used for this because QMenu includes
+    // the minimum width in the cached geometry of its items.
+    const bool isVisible = menu->isVisible();
+    if (m) {
+        m->keepSize = isVisible;
+    }
+
+    // A submenu is a child of this menu, not of its action, so "clear()" does
+    // not delete it. The old submenus are deleted after the menu is filled again.
+    // NOTE: A visible submenu should not be kept for a new item because QMenu
+    // also remembers the old item, which is deleted here, and may crash.
+    QList<QPointer<QMenu>> oldSubMenus;
+    const auto oldActions = menu->actions();
+    for (QAction *act : oldActions) {
+        if (act->menu()) {
+            oldSubMenus << act->menu();
+        }
+    }
+
     menu->clear();
 
     for (const DBusMenuLayoutItem &dbusMenuItem : std::as_const(rootItem.children)) {
@@ -570,6 +599,20 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher)
 
         // NOTE: The new submenus will be refreshed in "slotMenuAboutToShow" on showing.
         // So, a recursive call "d->refresh(dbusMenuItem.id)" is not needed here.
+    }
+
+    for (const QPointer<QMenu> &subMenu : std::as_const(oldSubMenus)) {
+        if (subMenu) {
+            subMenu->hide(); // let QMenu clean up before it is deleted
+            subMenu->deleteLater();
+        }
+    }
+
+    if (m) {
+        m->keepSize = false;
+    }
+    if (isVisible) {
+        menu->resize(menu->sizeHint()); // nothing happens if the size has not changed
     }
 
     if (activeIndex > -1 && !activeAction) { // try to activate the last action
