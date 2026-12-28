@@ -43,6 +43,8 @@ class Menu : public QMenu {
 public:
     Menu(QWidget *parent = nullptr);
     bool blockEvents;
+    bool keepSize = false; // see "DBusMenuImporter::slotGetLayoutFinished()"
+    QSize sizeHint() const override;
 
 protected:
     bool event(QEvent *e) override;
