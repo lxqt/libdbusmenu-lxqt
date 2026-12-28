@@ -195,6 +195,87 @@ public:
         return action;
     }
 
+    // Whether "action" can show an item with these properties only by updating
+    // its label, icon, shortcut and check state.
+    static bool canReuseAction(QAction *action, const QVariantMap &map)
+    {
+        const QString toggleType = map.value("toggle-type"_L1).toString();
+        return !qobject_cast<QWidgetAction*>(action) && !map.value("x-kde-title"_L1).toBool()
+            && action->isSeparator() == (map.value("type"_L1).toString() == "separator"_L1)
+            && (action->menu() != nullptr) == (map.value("children-display"_L1).toString() == "submenu"_L1)
+            && action->isCheckable() == !toggleType.isEmpty()
+            && (action->actionGroup() != nullptr) == (toggleType == "radio"_L1)
+            && (!action->isChecked() || map.contains("toggle-state"_L1))
+            && action->isVisible() == map.value("visible"_L1, true).toBool()
+            // Qt reports invisible actions as disabled.
+            && (!action->isVisible() || action->isEnabled() == map.value("enabled"_L1, true).toBool())
+            && action->property(DBUSMENU_PROPERTY_ICON_NAME).toString().isEmpty()
+                == map.value("icon-name"_L1).toString().isEmpty()
+            && action->property(DBUSMENU_PROPERTY_ICON_DATA_HASH).isValid() == map.contains("icon-data"_L1)
+            && action->shortcut().isEmpty() != map.contains("shortcut"_L1);
+    }
+
+    // WORKAROUND for problems in Qt's menu code: if a visible submenu or its
+    // item is replaced, the submenu blinks, and if only the item is replaced,
+    // QMenu may use the deleted one and crash. So, if the new items of a visible
+    // menu are of the same kinds as the current ones, the current actions are
+    // kept and get the new ids and properties. Returns false if they are not.
+    bool updateActionsInPlace(QMenu *menu, const DBusMenuLayoutItemList &items)
+    {
+        const auto actions = menu->actions();
+        if (!menu->isVisible() || actions.size() != items.size()) {
+            return false;
+        }
+        for (int i = 0; i < items.size(); ++i) {
+            if (!canReuseAction(actions.at(i), items.at(i).properties)) {
+                return false;
+            }
+        }
+
+        auto m = qobject_cast<Menu*>(menu);
+        if (m) {
+            m->keepSize = true; // resize it only once
+        }
+        for (QAction *action : actions) {
+            const int id = action->property(DBUSMENU_PROPERTY_ID).toInt();
+            if (m_actionForId.value(id) == action) { // the id may be reused by another item
+                m_actionForId.remove(id);
+            }
+        }
+        for (int i = 0; i < items.size(); ++i) {
+            QAction *action = actions.at(i);
+            const int id = items.at(i).id;
+            m_actionForId.insert(id, action);
+            action->setProperty(DBUSMENU_PROPERTY_ID, id);
+            m_mapper.setMapping(action, id);
+
+            QVariantMap map = items.at(i).properties;
+            for (const auto key : {"type"_L1, "children-display"_L1, "toggle-type"_L1, "x-kde-title"_L1}) {
+                map.remove(key);
+            }
+            for (const auto key : {"label"_L1, "enabled"_L1}) {
+                map.insert(key, map.value(key)); // the default value, if missing
+            }
+            if (!map.value("icon-name"_L1).toString().isEmpty()) {
+                map.remove("icon-data"_L1); // "icon-name" is preferred, as in a new action
+            }
+            updateAction(action, map, map.keys());
+
+            // The items of a submenu have old ids. A visible one is fetched again
+            // in "slotGetLayoutFinished()". Others are fetched on showing.
+            QMenu *subMenu = action->menu();
+            if (subMenu && !subMenu->isVisible()) {
+                action->setMenu(createMenu(menu));
+                subMenu->deleteLater();
+            }
+        }
+        if (m) {
+            m->keepSize = false;
+        }
+        menu->resize(menu->sizeHint());
+        return true;
+    }
+
     /**
      * Update mutable properties of an action. A property may be listed in
      * requestedProperties but not in map, this means we should use the default value
@@ -529,6 +610,21 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher)
         d->m_pendingLayoutUpdates << parentId;
         d->m_refreshing = false;
         d->m_pendingLayoutUpdateTimer->start();
+        return;
+    }
+
+    if (d->updateActionsInPlace(menu, rootItem.children)) {
+        d->m_refreshing = false;
+        d->m_pendingLayoutUpdateTimer->start();
+        const auto acts = menu->actions();
+        for (QAction *act : acts) {
+            if (act->menu() && act->menu()->isVisible()) {
+                const int id = act->property(DBUSMENU_PROPERTY_ID).toInt();
+                // Some apps fill a submenu only when it is about to be shown.
+                d->m_interface->asyncCall("AboutToShow"_L1, id);
+                d->refresh(id);
+            }
+        }
         return;
     }
 
