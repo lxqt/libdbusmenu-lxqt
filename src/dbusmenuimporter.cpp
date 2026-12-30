@@ -56,6 +56,7 @@ static constexpr QLatin1StringView DBUSMENU_INTERFACE = "com.canonical.dbusmenu"
 static const int ABOUT_TO_SHOW_TIMEOUT = 3000;
 static const int REFRESH_TIMEOUT = 4000;
 static const int LAYOUT_UPDATE_TIMEOUT = 2000;
+static const int LAYOUT_UPDATE_DELAY = 100;
 
 static const char *DBUSMENU_PROPERTY_ID = "_dbusmenu_id";
 static const char *DBUSMENU_PROPERTY_ICON_NAME = "_dbusmenu_icon_name";
@@ -399,7 +400,8 @@ DBusMenuImporter::DBusMenuImporter(const QString &service, const QString &path, 
     /**
      * WARNING: To avoid a Qt bug triggered by "QMenu::timerEvent" on refreshing
      * a menu that has a visible submenu, a minimum interval of two seconds is
-     * set between two consecutive updates for the sake of certainty.
+     * set between two consecutive updates for the sake of certainty (see
+     * "LAYOUT_UPDATE_TIMEOUT").
      *
      * With intervals shorter than one second, the pointer "d->currentAction" in
      * QMenu's code may become dangling and cause a crash.
@@ -407,7 +409,6 @@ DBusMenuImporter::DBusMenuImporter(const QString &service, const QString &path, 
      * To be on the safe side, we also use "Menu", instead of QMenu, to block some
      * events during updates, especially the timer events.
      */
-    d->m_pendingLayoutUpdateTimer->setInterval(LAYOUT_UPDATE_TIMEOUT);
     connect(d->m_pendingLayoutUpdateTimer, SIGNAL(timeout()), SLOT(processPendingLayoutUpdates()));
 
     // For some reason, using QObject::connect() does not work but
@@ -440,7 +441,10 @@ void DBusMenuImporter::slotLayoutUpdated(uint /*revision*/, int parentId)
         d->m_pendingLayoutUpdates << parentId;
     }
     if (!d->m_pendingLayoutUpdateTimer->isActive() && !d->m_refreshing) {
-        d->m_pendingLayoutUpdateTimer->start();
+        // The last update was long enough ago. Fetch the new layout soon because the
+        // app may not know the old ids anymore and ignore clicks, but wait a little
+        // because some apps send several signals in a row.
+        d->m_pendingLayoutUpdateTimer->start(LAYOUT_UPDATE_DELAY);
     }
 }
 
@@ -528,7 +532,7 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher)
         // would hide it while Qt is still opening it. Fetch the layout again later.
         d->m_pendingLayoutUpdates << parentId;
         d->m_refreshing = false;
-        d->m_pendingLayoutUpdateTimer->start();
+        d->m_pendingLayoutUpdateTimer->start(LAYOUT_UPDATE_TIMEOUT);
         return;
     }
 
@@ -637,7 +641,7 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher)
     // The next update of pending layouts, if any.
     d->m_refreshing = false;
     if (d->m_pendingLayoutUpdateTimer) {
-        d->m_pendingLayoutUpdateTimer->start();
+        d->m_pendingLayoutUpdateTimer->start(LAYOUT_UPDATE_TIMEOUT);
     }
 
     #ifdef BENCHMARK
